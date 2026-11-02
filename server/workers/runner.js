@@ -1,101 +1,106 @@
-// server/workers/runner.js
-//
-// Each language runs inside a Docker container with:
-//   - No network access  (--network none)
-//   - 256 MB RAM limit   (--memory 256m)
-//   - 10s wall-clock cap (--timeout via Docker --stop-timeout)
-//   - Read-only except /tmp
-//
-// The code string is passed via stdin to the container (no files written to host).
+const { execFile } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const execute = require("node:util").promisify(execFile);
+const images = { python: "python", javascript: "node", cpp: "cpp" };
+const encode = (text) => Buffer.from(text).toString("base64");
 
-const { execFile } = require('child_process');
-const { promisify } = require('util');
-const execFileAsync = promisify(execFile);
-
-// Language → Docker image + run command
-const LANG_CONFIG = {
-  python: {
-    image: 'execify-python',          // see Dockerfiles/python/
-    cmd: ['python3', '-c'],
-    runMode: 'eval',                  // pass code directly as arg
-  },
-  javascript: {
-    image: 'execify-node',
-    cmd: ['node', '-e'],
-    runMode: 'eval',
-  },
-  cpp: {
-    image: 'execify-cpp',
-    cmd: ['bash', '-c'],
-    // compile + run in one shell command; code piped via stdin to a temp file
-    runMode: 'compile-run',
-  },
-};
-
-const TIMEOUT_SECONDS = 10;
-const MEMORY_LIMIT   = '256m';
-const CPU_QUOTA      = '50000'; // 50% of one CPU core
-
-/**
- * Run arbitrary code inside an isolated Docker container.
- * @param {string} language - 'python' | 'javascript' | 'cpp'
- * @param {string} code     - Source code string
- * @param {string} stdin    - Optional stdin for the program
- * @returns {{ stdout, stderr, exitCode, executionTime, timedOut }}
- */
-async function runCode(language, code, stdin = '') {
-  const config = LANG_CONFIG[language];
-  if (!config) throw new Error(`Unsupported language: ${language}`);
-
-  const startTime = Date.now();
-
-  // Build Docker run command
-  // We pass code via environment variable to avoid shell injection
-  const dockerArgs = [
-    'run', '--rm',
-    '--network', 'none',           // No internet access
-    '--memory', MEMORY_LIMIT,
-    '--memory-swap', MEMORY_LIMIT, // Disable swap
-    '--cpu-quota', CPU_QUOTA,
-    '--pids-limit', '64',          // Limit process forks (prevent fork bombs)
-    '--ulimit', 'nofile=64:64',    // Limit open file descriptors
-    '--read-only',
-    '--tmpfs', '/tmp:size=16m,exec',
-    '-e', `CODE=${encodeCode(code)}`,
-    '-e', `STDIN_DATA=${encodeCode(stdin)}`,
-    config.image,
-  ];
-
-  try {
-    const { stdout, stderr } = await execFileAsync('docker', dockerArgs, {
-      timeout: TIMEOUT_SECONDS * 1000 + 2000, // slight buffer over container timeout
-      maxBuffer: 1024 * 1024, // 1 MB output cap
-    });
-
+function classify(err) {
+  const stderr = err.stderr || "";
+  const stdout = err.stdout || "";
+  if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
     return {
-      stdout: stdout.trim(),
-      stderr: stderr.trim(),
-      exitCode: 0,
-      executionTime: Date.now() - startTime,
-      timedOut: false,
+      stdout: "",
+      stderr: "Output exceeded 256 KiB per stream.",
+      verdict: "Output limit exceeded",
+      exitCode: null,
     };
-  } catch (err) {
-    const timedOut = err.killed || err.code === 'ETIMEDOUT';
+  if (err.killed || err.code === 124 || err.code === "ETIMEDOUT")
     return {
-      stdout: (err.stdout || '').trim(),
-      stderr: timedOut
-        ? 'Time Limit Exceeded (10s)'
-        : (err.stderr || err.message || 'Runtime error').trim(),
-      exitCode: err.code || 1,
-      executionTime: Date.now() - startTime,
-      timedOut,
+      stdout,
+      stderr: "Execution deadline reached.",
+      verdict: "Time limit exceeded",
+      exitCode: 124,
+      timedOut: true,
+    };
+  if (err.code === 65)
+    return { stdout, stderr, verdict: "Compilation error", exitCode: 65 };
+  if (err.code === 70) {
+    const match = stderr.match(/\nEXECIFY_EXIT=(\d+)\n$/);
+    return {
+      stdout,
+      stderr: match ? stderr.slice(0, match.index) : stderr,
+      verdict: "Runtime error",
+      exitCode: match ? Number(match[1]) : 70,
     };
   }
+  if (err.code === 137)
+    return {
+      stdout,
+      stderr: stderr || "Process killed.",
+      verdict: "Process terminated",
+      exitCode: 137,
+    };
+  throw Error("Runner unavailable");
 }
 
-// Simple base64-encode to safely pass code via env var
-function encodeCode(str) {
-  return Buffer.from(str).toString('base64');
+async function runCode(language, code, stdin = "", invoke = execute) {
+  if (!Object.hasOwn(images, language)) throw Error("Unsupported language");
+  const start = Date.now();
+  const name = "execify-" + randomUUID();
+  const cpp = language === "cpp";
+  const args = [
+    "run",
+    "--name",
+    name,
+    "--rm",
+    "--pull=never",
+    "--network",
+    "none",
+    "--memory",
+    "256m",
+    "--memory-swap",
+    "256m",
+    "--cpus",
+    "0.5",
+    "--pids-limit",
+    "64",
+    "--ulimit",
+    "nofile=64:64",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--tmpfs",
+    "/tmp:rw,nosuid,nodev,mode=1777,size=32m," + (cpp ? "exec" : "noexec"),
+    "-e",
+    "CODE=" + encode(code),
+    "-e",
+    "STDIN_DATA=" + encode(stdin),
+    "execify-" + images[language] + ":local",
+  ];
+  let result;
+  try {
+    const streams = await invoke("docker", args, {
+      timeout: cpp ? 31000 : 15000,
+      maxBuffer: 262144,
+      killSignal: "SIGKILL",
+    });
+    result = { ...streams, verdict: "Success", exitCode: 0 };
+  } catch (err) {
+    if (
+      err.killed ||
+      err.signal ||
+      err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+      err.code === "ETIMEDOUT"
+    ) {
+      try {
+        await invoke("docker", ["rm", "-f", name], { timeout: 5000 });
+      } catch {
+        console.warn("Check container cleanup", name);
+      }
+    }
+    result = classify(err);
+  }
+  return { timedOut: false, ...result, executionTime: Date.now() - start };
 }
-
-module.exports = { runCode };
+module.exports = { runCode, classify };

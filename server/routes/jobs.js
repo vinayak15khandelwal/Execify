@@ -1,64 +1,63 @@
-// server/routes/jobs.js
-const express = require('express');
-const router = express.Router();
-const { codeQueue } = require('../workers/queue');
+const express = require("express");
+const { randomUUID } = require("node:crypto");
+const rateLimit = require("express-rate-limit");
 
-const SUPPORTED_LANGUAGES = ['python', 'javascript', 'cpp'];
-
-// ── POST /api/jobs – Submit code for execution ───────────────────
-router.post('/', async (req, res) => {
-  const { language, code, stdin = '' } = req.body;
-
-  if (!SUPPORTED_LANGUAGES.includes(language)) {
-    return res.status(400).json({ error: `Unsupported language. Use: ${SUPPORTED_LANGUAGES.join(', ')}` });
-  }
-  if (!code || typeof code !== 'string') {
-    return res.status(400).json({ error: 'Code is required and must be a string' });
-  }
-  if (code.length > 50_000) {
-    return res.status(400).json({ error: 'Code too long (max 50,000 characters)' });
-  }
-
-  try {
-    const job = await codeQueue.add({ language, code, stdin });
-    return res.status(202).json({
-      jobId: job.id,
-      message: 'Job queued. Poll /api/jobs/:id for results.',
+module.exports = (queue) => {
+  const router = express.Router();
+  const limit = (max) =>
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      max,
+      message: { error: "Request limit reached. Try again later." },
     });
-  } catch (err) {
-    return res.status(500).json({ error: 'Failed to queue job' });
-  }
-});
-
-// ── GET /api/jobs/:id – Poll job status / result ──────────────────
-router.get('/:id', async (req, res) => {
-  try {
-    const job = await codeQueue.getJob(req.params.id);
-    if (!job) return res.status(404).json({ error: 'Job not found' });
-
-    const state = await job.getState();
-
-    if (state === 'completed') {
-      return res.json({
-        jobId: job.id,
-        status: 'completed',
-        result: job.returnvalue,
-      });
+  router.post("/", limit(30), async (req, res) => {
+    const { language, code, stdin = "" } = req.body || {};
+    if (!["python", "javascript", "cpp"].includes(language))
+      return res.status(400).json({ error: "Unsupported language." });
+    if (
+      typeof code !== "string" ||
+      !code.trim() ||
+      Buffer.byteLength(code) > 50000
+    )
+      return res
+        .status(400)
+        .json({ error: "Enter code up to 50,000 UTF-8 bytes." });
+    if (typeof stdin !== "string" || Buffer.byteLength(stdin) > 32000)
+      return res
+        .status(400)
+        .json({ error: "Input must be text up to 32,000 UTF-8 bytes." });
+    try {
+      if ((await queue.getWaitingCount()) >= 30)
+        return res
+          .status(503)
+          .json({ error: "Queue busy. Please retry later." });
+      const job = await queue.add(
+        { language, code, stdin },
+        { jobId: randomUUID() },
+      );
+      res.status(202).json({ jobId: job.id });
+    } catch {
+      res.status(503).json({ error: "Queue unavailable." });
     }
-
-    if (state === 'failed') {
-      return res.json({
-        jobId: job.id,
-        status: 'failed',
-        error: job.failedReason || 'Execution failed',
-      });
+  });
+  router.get("/:id", limit(3000), async (req, res) => {
+    try {
+      const id = req.params.id;
+      const job = /^[a-f0-9-]{36}$/.test(id) && (await queue.getJob(id));
+      if (!job)
+        return res.status(404).json({ error: "Job expired or missing." });
+      const status = await job.getState();
+      const body = { jobId: id, status };
+      if (status === "completed") {
+        body.result = job.returnvalue ?? (await queue.getJob(id))?.returnvalue;
+        if (!body.result) body.status = "active";
+      }
+      if (status === "failed")
+        body.error = "Execution service unavailable. Check the worker logs.";
+      res.json(body);
+    } catch {
+      res.status(503).json({ error: "Cannot read job status." });
     }
-
-    // still waiting or active
-    return res.json({ jobId: job.id, status: state });
-  } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch job' });
-  }
-});
-
-module.exports = router;
+  });
+  return router;
+};

@@ -1,0 +1,26 @@
+name: execify-local
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--save","","--appendonly","no"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 25
+  worker:
+    build: {context: ., target: worker}
+    environment: {REDIS_URL: "redis://redis:6379"}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    depends_on:
+      redis: {condition: service_healthy}
+    stop_grace_period: 45s
+  api:
+    build: {context: ., target: api}
+    environment:
+      REDIS_URL: "redis://redis:6379"
+      EXECIFY_ADMIN_TOKEN: "${EXECIFY_ADMIN_TOKEN:-}"
+    ports: ["127.0.0.1:4180:4000"]
+    depends_on:
+      redis: {condition: service_healthy}
+      worker: {condition: service_started}

@@ -1,0 +1,211 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font: 14px system-ui;
+}
+main {
+  --base: #eef2f8;
+  --panel: white;
+  --edge: #d3dce8;
+  --text: #142334;
+  --muted: #526377;
+  --accent: #006b53;
+  --bad: #af243a;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--base);
+  color: var(--text);
+}
+.dark {
+  --base: #0c1017;
+  --panel: #151c26;
+  --edge: #293444;
+  --text: #edf3fb;
+  --muted: #a4b3c6;
+  --accent: #64e4bc;
+  --bad: #ff9096;
+  color-scheme: dark;
+}
+header,
+nav,
+.bar,
+button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header,
+footer {
+  padding: 12px 20px;
+  background: var(--panel);
+}
+strong {
+  font-size: 20px;
+}
+small {
+  letter-spacing: 1.5px;
+  font-size: 10px;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  padding: 7px 9px;
+  justify-content: center;
+}
+button:hover,
+button[aria-pressed="true"] {
+  background: var(--base);
+  border-color: var(--edge);
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+button svg {
+  width: 16px;
+  height: 16px;
+}
+.right {
+  margin-left: auto;
+}
+.run,
+.run:hover {
+  background: #58deb2;
+  color: #082b23;
+  font-weight: 700;
+  padding: 9px 16px;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr);
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  gap: 12px;
+}
+.workspace > section,
+.workspace > aside > section {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+nav,
+.bar,
+label {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--edge);
+  font-weight: 600;
+}
+nav {
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.bar {
+  min-height: 44px;
+  font-size: 13px;
+}
+.editor {
+  flex: 1;
+  min-height: 0;
+}
+aside {
+  display: grid;
+  grid-template-rows: 25% 1fr 23%;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+}
+#input,
+pre {
+  font: 14px/1.6 monospace;
+  color: inherit;
+  background: transparent;
+  padding: 12px;
+  resize: none;
+  border: 0;
+  margin: 0;
+  flex: 1;
+  min-height: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.output,
+.history {
+  overflow: auto;
+}
+.output {
+  display: block;
+}
+.history button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+.ok,
+.bad,
+header > svg {
+  color: var(--accent);
+}
+.bad {
+  color: var(--bad);
+}
+b {
+  display: inline-block;
+  margin: 15px 0 0 14px;
+}
+p,
+footer,
+small,
+.bar span {
+  color: var(--muted);
+}
+p {
+  padding: 0 13px;
+}
+footer {
+  font-size: 12px;
+}
+@media (max-width: 760px), (max-height: 550px) {
+  main {
+    height: auto;
+    min-height: 100dvh;
+  }
+  .workspace {
+    grid-template-columns: 100%;
+    padding: 6px;
+    flex: auto;
+  }
+  .editor {
+    height: 55vh;
+    flex: none;
+    min-height: 250px;
+  }
+  aside {
+    grid-template-rows: 150px 270px 165px;
+  }
+  small {
+    display: none;
+  }
+  header {
+    padding: 10px;
+  }
+  nav {
+    font-size: 12px;
+  }
+}
+
+/* Keep the Monaco host stretched inside its flex wrapper. */
+.editor > section > div {
+  height: 100%;
+}

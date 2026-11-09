@@ -1,301 +1,310 @@
-// client/src/App.jsx
 import { useState, useRef, useEffect } from "react";
-import Editor from "@monaco-editor/react";
-import axios from "axios";
-import { Play, Loader2, Terminal, ChevronDown, Clock, MemoryStick } from "lucide-react";
+import Editor, { loader } from "@monaco-editor/react";
+import { Play, Terminal, Sun, Moon, Copy, RotateCcw } from "lucide-react";
+import "./style.css";
 
-const API = import.meta.env.VITE_API_URL || "http://localhost:4000";
-
-const LANGUAGES = [
-  { id: "python",     label: "Python 3.12",     monacoLang: "python",  icon: "🐍", starter: `# Python starter\nname = input("Enter your name: ")\nprint(f"Hello, {name}!")\n\n# Fibonacci\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\nprint(fib(10))` },
-  { id: "javascript", label: "JavaScript (Node)", monacoLang: "javascript", icon: "⚡", starter: `// JavaScript (Node.js) starter\nconst readline = require('readline');\nconst rl = readline.createInterface({ input: process.stdin });\nlet input = [];\nrl.on('line', l => input.push(l));\nrl.on('close', () => {\n  console.log("Hello from Node.js!");\n  const n = parseInt(input[0] || "10");\n  // Fibonacci\n  let a = 0, b = 1;\n  for (let i = 0; i < n; i++) [a, b] = [b, a + b];\n  console.log(\`fib(\${n}) = \${a}\`);\n});` },
-  { id: "cpp",        label: "C++17",            monacoLang: "cpp",     icon: "⚙️", starter: `#include <bits/stdc++.h>\nusing namespace std;\n\nint fib(int n) {\n    if (n <= 1) return n;\n    return fib(n-1) + fib(n-2);\n}\n\nint main() {\n    cout << "Hello from C++!" << endl;\n    int n;\n    cin >> n;\n    cout << "fib(" << n << ") = " << fib(n) << endl;\n    return 0;\n}` },
-];
-
-const THEMES = { dark: "vs-dark", light: "light" };
-
-export default function App() {
-  const [lang, setLang] = useState(LANGUAGES[0]);
-  const [code, setCode] = useState(LANGUAGES[0].starter);
-  const [stdin, setStdin] = useState("");
-  const [output, setOutput] = useState(null);
-  const [status, setStatus] = useState("idle"); // idle | queued | running | done | error
-  const [execTime, setExecTime] = useState(null);
-  const [isDark, setIsDark] = useState(true);
-  const [showStdin, setShowStdin] = useState(false);
-  const pollRef = useRef(null);
-  useEffect(() => {
-  return () => {
-    if (pollRef.current) clearInterval(pollRef.current);
-  };
-}, []);
-
-  const handleLangChange = (newLang) => {
-    setLang(newLang);
-    setCode(newLang.starter);
-    setOutput(null);
-    setStatus("idle");
-  };
-
-  const runCode = async () => {
-    setStatus("queued");
-    setOutput(null);
-    setExecTime(null);
-
-    try {
-      // 1. Submit job
-      const { data: jobData } = await axios.post(`${API}/api/jobs`, {
-        language: lang.id,
-        code,
-        stdin,
-      });
-
-      setStatus("running");
-
-      // 2. Poll for result
-      const jobId = jobData.jobId;
-      pollRef.current = setInterval(async () => {
-        try {
-          const { data } = await axios.get(`${API}/api/jobs/${jobId}`);
-          if (data.status === "completed") {
-            clearInterval(pollRef.current);
-            setStatus("done");
-            setOutput(data.result);
-            setExecTime(data.result.executionTime);
-          } else if (data.status === "failed") {
-            clearInterval(pollRef.current);
-            setStatus("error");
-            setOutput({ stdout: "", stderr: data.error || "Job failed", exitCode: 1, timedOut: false });
-          }
-        } catch {
-          clearInterval(pollRef.current);
-          setStatus("error");
+loader.config({
+  paths: {
+    vs: import.meta.env.DEV ? "/node_modules/monaco-editor/min/vs" : "/vs",
+  },
+});
+const languages = {
+  python: [
+    "Python 3.12",
+    "main.py",
+    'from sys import stdin\nname = stdin.readline().strip() or "world"\nprint(f"Hello, {name}!")\n',
+    "Execify",
+  ],
+  javascript: [
+    "Node.js 22",
+    "main.js",
+    'const name = require("fs").readFileSync(0, "utf8").trim()\nconsole.log("Hello, " + (name || "world") + "!")\n',
+    "Execify",
+  ],
+  cpp: [
+    "C++17",
+    "main.cpp",
+    '#include <iostream>\n#include <string>\nusing namespace std;\n\nint main() {\n    string name;\n    getline(cin, name);\n    cout << "Hello, " << (name.empty() ? "world" : name) << "!\\n";\n}\n',
+    "Execify",
+  ],
+};
+const starter = (id) => ({ code: languages[id][2], stdin: languages[id][3] });
+function read(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem("execify." + key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try {
+    localStorage.setItem("execify." + key, JSON.stringify(value));
+  } catch {}
+}
+async function request(url, signal, body) {
+  const response = await fetch("/api/jobs" + url, {
+    signal,
+    ...(body
+      ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
         }
-      }, 600);
+      : {}),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || "Service unavailable");
+  return data;
+}
+export default function App() {
+  const [lang, select] = useState("python");
+  const [drafts, setDrafts] = useState(() => read("drafts", {}));
+  const [history, setHistory] = useState(() => read("runs", []));
+  const [dark, setDark] = useState(() => read("dark", true));
+  const [status, setStatus] = useState("");
+  const [result, setResult] = useState(null);
+  const [message, notify] = useState("");
+  const current = useRef(null);
+  const draft = drafts[lang] ?? starter(lang);
+  const busy = !!status;
+  function edit(change) {
+    setDrafts((prev) => ({
+      ...prev,
+      [lang]: { ...(prev[lang] ?? starter(lang)), ...change },
+    }));
+  }
+  useEffect(() => save("drafts", drafts), [drafts]);
+  useEffect(() => save("dark", dark), [dark]);
+  useEffect(() => save("runs", history), [history]);
+  useEffect(
+    () => () => {
+      current.current?.abort();
+      current.current = null;
+    },
+    [],
+  );
+  async function run() {
+    if (current.current || !draft.code.trim()) return;
+    const controller = new AbortController();
+    current.current = controller;
+    const timer = setTimeout(() => controller.abort(), 90000);
+    setStatus("Submitting");
+    setResult(null);
+    notify("");
+    try {
+      const { jobId } = await request("", controller.signal, {
+        language: lang,
+        ...draft,
+      });
+      setStatus("Queued");
+      while (current.current === controller) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const job = await request("/" + jobId, controller.signal);
+        if (current.current !== controller) return;
+        if (job.status === "failed") throw Error(job.error);
+        if (job.status === "completed") {
+          setResult(job.result);
+          setHistory((old) =>
+            [
+              {
+                lang,
+                ...draft,
+                time: new Date().toLocaleString(),
+                verdict: job.result.verdict,
+              },
+              ...old,
+            ].slice(0, 10),
+          );
+          break;
+        }
+        setStatus(job.status === "active" ? "Running" : "Queued");
+      }
     } catch (err) {
-      setStatus("error");
-      setOutput({ stdout: "", stderr: err.response?.data?.error || "Submission failed", exitCode: 1 });
+      if (current.current === controller)
+        setResult({
+          verdict: "Service error",
+          stderr: controller.signal.aborted
+            ? "Stopped waiting after 90 seconds. The job may still finish."
+            : err.message,
+        });
+    } finally {
+      clearTimeout(timer);
+      if (current.current === controller) {
+        current.current = null;
+        setStatus("");
+      }
     }
-  };
-
-  const bg = isDark ? "#0d1117" : "#ffffff";
-  const surface = isDark ? "#161b22" : "#f6f8fa";
-  const border = isDark ? "#30363d" : "#d0d7de";
-  const text = isDark ? "#e6edf3" : "#1f2328";
-  const muted = isDark ? "#8b949e" : "#57606a";
-  const accent = "#2ea043";
-
+  }
+  useEffect(() => {
+    function shortcut(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        run();
+      }
+    }
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  });
+  function switchTo(id) {
+    select(id);
+    setResult(null);
+    notify("");
+  }
   return (
-    <div style={{ minHeight: "100vh", background: bg, color: text, fontFamily: "'JetBrains Mono', 'Fira Code', monospace, sans-serif", display: "flex", flexDirection: "column" }}>
-
-      {/* ── Header ── */}
-      <header style={{ background: surface, borderBottom: `1px solid ${border}`, padding: "10px 20px", display: "flex", alignItems: "center", gap: 12, justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Terminal size={20} color={accent} />
-          <span style={{ fontWeight: 700, fontSize: 16, letterSpacing: 0.5 }}>Execify</span>
-          <span style={{ fontSize: 11, color: muted, background: isDark ? "#21262d" : "#e7ecf0", padding: "2px 8px", borderRadius: 12, border: `1px solid ${border}` }}>
-            Online Code Execution Engine
-          </span>
-        </div>
+    <main className={dark ? "dark" : ""}>
+      <header>
+        <Terminal size={22} />
+        <strong>Execify</strong>
+        <small>LOCAL WORKSPACE</small>
         <button
-          onClick={() => setIsDark(!isDark)}
-          style={{ background: "none", border: `1px solid ${border}`, borderRadius: 6, padding: "4px 10px", color: muted, cursor: "pointer", fontSize: 12 }}
+          className="right"
+          aria-label="Toggle theme"
+          onClick={() => setDark(!dark)}
         >
-          {isDark ? "☀ Light" : "☾ Dark"}
+          {dark ? <Sun /> : <Moon />}
+        </button>
+        <button
+          className="run"
+          disabled={busy || !draft.code.trim()}
+          onClick={run}
+        >
+          <Play /> {status || "Run code"}
         </button>
       </header>
-
-      <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
-
-        {/* ── Left: Editor Panel ── */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-
-          {/* Toolbar */}
-          <div style={{ background: surface, borderBottom: `1px solid ${border}`, padding: "8px 14px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            {/* Language selector */}
-            <div style={{ display: "flex", gap: 6 }}>
-              {LANGUAGES.map((l) => (
-                <button
-                  key={l.id}
-                  onClick={() => handleLangChange(l)}
-                  style={{
-                    background: lang.id === l.id ? (isDark ? "#21262d" : "#dbe9fd") : "transparent",
-                    border: `1px solid ${lang.id === l.id ? "#58a6ff" : border}`,
-                    borderRadius: 6,
-                    padding: "4px 12px",
-                    color: lang.id === l.id ? "#58a6ff" : muted,
-                    cursor: "pointer",
-                    fontSize: 12,
-                    fontFamily: "inherit",
-                  }}
-                >
-                  {l.icon} {l.label}
-                </button>
-              ))}
-            </div>
-            <div style={{ flex: 1 }} />
-            {/* Run button */}
+      <div className="workspace">
+        <section>
+          <nav>
+            {Object.entries(languages).map(([id, [label]]) => (
+              <button
+                key={id}
+                disabled={busy}
+                aria-pressed={lang === id}
+                onClick={() => switchTo(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="bar">
+            <span>{languages[lang][1]}</span>
+            <span className="right">{message}</span>
             <button
-              onClick={runCode}
-              disabled={status === "queued" || status === "running"}
-              style={{
-                background: status === "queued" || status === "running" ? "#238636aa" : "#238636",
-                border: "1px solid #2ea043",
-                borderRadius: 7,
-                padding: "6px 18px",
-                color: "#fff",
-                cursor: status === "running" ? "not-allowed" : "pointer",
-                fontWeight: 700,
-                fontSize: 13,
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontFamily: "inherit",
+              title="Copy code"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(draft.code);
+                  notify("Copied");
+                } catch {
+                  notify("Copy unavailable");
+                }
               }}
             >
-              {status === "queued" || status === "running"
-                ? <><Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> Running...</>
-                : <><Play size={14} /> Run Code</>}
+              <Copy />
+            </button>
+            <button
+              disabled={busy}
+              title="Reset current draft"
+              onClick={() => {
+                if (confirm("Replace this draft with the example?")) {
+                  edit(starter(lang));
+                  setResult(null);
+                }
+              }}
+            >
+              <RotateCcw />
             </button>
           </div>
-
-          {/* Monaco Editor */}
-          <div style={{ flex: 1 }}>
+          <div className="editor">
             <Editor
-              height="100%"
-              language={lang.monacoLang}
-              value={code}
-              onChange={(v) => setCode(v || "")}
-              theme={THEMES[isDark ? "dark" : "light"]}
+              path={languages[lang][1]}
+              language={lang}
+              value={draft.code}
+              onChange={(code) => edit({ code: code ?? "" })}
+              theme={dark ? "vs-dark" : "light"}
               options={{
-                fontSize: 14,
-                fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
+                readOnly: busy,
+                fontSize: 15,
                 minimap: { enabled: false },
+                padding: { top: 15 },
+                automaticLayout: true,
                 scrollBeyondLastLine: false,
-                lineNumbers: "on",
-                renderLineHighlight: "all",
-                padding: { top: 12 },
-                tabSize: 4,
               }}
             />
           </div>
-
-          {/* Stdin collapsible */}
-          <div style={{ background: surface, borderTop: `1px solid ${border}` }}>
-            <button
-              onClick={() => setShowStdin(!showStdin)}
-              style={{ width: "100%", background: "none", border: "none", padding: "7px 14px", color: muted, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontFamily: "inherit" }}
-            >
-              <ChevronDown size={14} style={{ transform: showStdin ? "rotate(180deg)" : "rotate(0)", transition: "0.2s" }} />
-              Standard Input (stdin)
-            </button>
-            {showStdin && (
-              <textarea
-                value={stdin}
-                onChange={(e) => setStdin(e.target.value)}
-                placeholder="Enter program input here..."
-                style={{
-                  width: "100%", height: 80, background: isDark ? "#0d1117" : "#fff",
-                  border: "none", borderTop: `1px solid ${border}`, color: text,
-                  padding: "8px 14px", fontSize: 13, fontFamily: "inherit", resize: "vertical", outline: "none",
-                }}
-              />
-            )}
-          </div>
-        </div>
-
-        {/* ── Right: Output Panel ── */}
-        <div style={{ width: 420, background: surface, borderLeft: `1px solid ${border}`, display: "flex", flexDirection: "column" }}>
-          <div style={{ padding: "10px 14px", borderBottom: `1px solid ${border}`, display: "flex", alignItems: "center", gap: 8 }}>
-            <Terminal size={14} color={muted} />
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Output</span>
-            {execTime && (
-              <span style={{ marginLeft: "auto", fontSize: 11, color: muted, display: "flex", alignItems: "center", gap: 4 }}>
-                <Clock size={11} /> {execTime}ms
+        </section>
+        <aside>
+          <section>
+            <label htmlFor="input">Standard input</label>
+            <textarea
+              id="input"
+              disabled={busy}
+              value={draft.stdin}
+              onChange={(e) => edit({ stdin: e.target.value })}
+            />
+          </section>
+          <section className="output" aria-live="polite">
+            <div className="bar">
+              Output{" "}
+              <span className="right">
+                {result?.executionTime != null && result.executionTime + " ms"}
               </span>
+            </div>
+            {busy ? (
+              <p>{status}…</p>
+            ) : !result ? (
+              <p>Run your code to see the result here.</p>
+            ) : (
+              <>
+                <b className={result.exitCode === 0 ? "ok" : "bad"}>
+                  {result.verdict}
+                </b>
+                {result.exitCode != null && " · Exit " + result.exitCode}
+                {result.stdout && <pre>{result.stdout}</pre>}
+                {result.stderr && <pre className="bad">{result.stderr}</pre>}
+                {!result.stdout && !result.stderr && <p>No output.</p>}
+              </>
             )}
-          </div>
-
-          <div style={{ flex: 1, padding: 14, overflow: "auto", fontSize: 13, lineHeight: 1.6 }}>
-            {status === "idle" && (
-              <p style={{ color: muted }}>Click <strong>Run Code</strong> to execute your program.</p>
-            )}
-
-            {(status === "queued" || status === "running") && (
-              <div style={{ color: muted }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-                  <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} />
-                  {status === "queued" ? "Job queued in execution queue..." : "Container running your code..."}
-                </div>
-                <div style={{ background: isDark ? "#0d1117" : "#fff", borderRadius: 6, padding: 10, border: `1px solid ${border}` }}>
-                  <p style={{ fontSize: 11, color: muted }}>⚙ Sandbox constraints active:</p>
-                  <p style={{ fontSize: 11, color: muted }}>• No network access</p>
-                  <p style={{ fontSize: 11, color: muted }}>• 256MB RAM limit</p>
-                  <p style={{ fontSize: 11, color: muted }}>• 10 second timeout</p>
-                  <p style={{ fontSize: 11, color: muted }}>• Isolated filesystem</p>
-                </div>
-              </div>
-            )}
-
-            {(status === "done" || status === "error") && output && (
-              <div>
-                {/* Exit status badge */}
-                <div style={{ marginBottom: 10, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <span style={{
-                    fontSize: 11, padding: "2px 8px", borderRadius: 12,
-                    background: output.exitCode === 0 ? "#1a4731" : "#5c1a1a",
-                    color: output.exitCode === 0 ? "#2ea043" : "#f85149",
-                    border: `1px solid ${output.exitCode === 0 ? "#2ea043" : "#f85149"}`,
-                  }}>
-                    {output.timedOut ? "⏱ TLE" : output.exitCode === 0 ? "✓ Exited 0" : `✗ Exit ${output.exitCode}`}
-                  </span>
-                  {execTime && <span style={{ fontSize: 11, color: muted }}>⏱ {execTime}ms</span>}
-                </div>
-
-                {/* stdout */}
-                {output.stdout && (
-                  <div style={{ marginBottom: 12 }}>
-                    <p style={{ fontSize: 11, color: muted, marginBottom: 4 }}>STDOUT</p>
-                    <pre style={{
-                      background: isDark ? "#0d1117" : "#fff",
-                      border: `1px solid ${border}`,
-                      borderRadius: 6, padding: 10,
-                      fontSize: 13, whiteSpace: "pre-wrap", wordBreak: "break-all",
-                      color: text, margin: 0, maxHeight: 300, overflow: "auto",
-                    }}>
-                      {output.stdout}
-                    </pre>
-                  </div>
-                )}
-
-                {/* stderr */}
-                {output.stderr && (
-                  <div>
-                    <p style={{ fontSize: 11, color: "#f85149", marginBottom: 4 }}>STDERR</p>
-                    <pre style={{
-                      background: isDark ? "#1c0a0a" : "#fff5f5",
-                      border: "1px solid #5c1a1a",
-                      borderRadius: 6, padding: 10,
-                      fontSize: 13, whiteSpace: "pre-wrap", wordBreak: "break-all",
-                      color: "#f85149", margin: 0, maxHeight: 200, overflow: "auto",
-                    }}>
-                      {output.stderr}
-                    </pre>
-                  </div>
-                )}
-
-                {/* No output */}
-                {!output.stdout && !output.stderr && (
-                  <p style={{ color: muted }}>Program produced no output.</p>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+          </section>
+          <section>
+            <div className="bar">
+              Recent runs{" "}
+              <button className="right" onClick={() => setHistory([])}>
+                Clear
+              </button>
+            </div>
+            <div className="history">
+              {history.length === 0 ? (
+                <p>Last 10 runs saved in this browser.</p>
+              ) : (
+                history.map((h, i) => (
+                  <button
+                    key={i}
+                    disabled={busy}
+                    title={h.time}
+                    onClick={() => {
+                      if (
+                        confirm("Restore this run over its language draft?")
+                      ) {
+                        switchTo(h.lang);
+                        setDrafts((prev) => ({
+                          ...prev,
+                          [h.lang]: { code: h.code, stdin: h.stdin },
+                        }));
+                      }
+                    }}
+                  >
+                    {languages[h.lang][0]} · {h.verdict}
+                  </button>
+                ))
+              )}
+            </div>
+          </section>
+        </aside>
       </div>
-
-      {/* CSS for spinner */}
-      <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-    </div>
+      <footer>
+        Ctrl + Enter to run · 256 MB · 10 s runtime · Drafts and recent runs
+        stored locally
+      </footer>
+    </main>
   );
 }

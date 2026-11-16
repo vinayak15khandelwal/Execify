@@ -80,3 +80,67 @@ test("infrastructure errors do not expose command arguments", async () => {
     /Runner unavailable/,
   );
 });
+const { judge } = require("./workers/judge");
+test("suite input bounds and empty output", async (t) => {
+  const { post } = await api(t);
+  const c = { stdin: "", expected: "" };
+  for (const cases of [
+    [],
+    null,
+    [c, null],
+    [{ stdin: "" }],
+    Array(6).fill(c),
+    [{ ...c, expected: "€".repeat(5400) }],
+  ])
+    assert.equal(
+      (await post({ language: "cpp", code: "a", cases })).status,
+      400,
+    );
+  assert.equal(
+    (await post({ language: "cpp", code: "a", cases: Array(5).fill(c) }))
+      .status,
+    202,
+  );
+});
+test("judge keeps order and significant whitespace", async () => {
+  const seen = [];
+  const cases = ["a\r\n", "a ", " a", "a\n\n", ""].map((stdin) => ({
+    stdin,
+    expected: stdin ? "a" : "",
+  }));
+  const out = await judge(
+    { cases },
+    (n) => seen.push(n),
+    async (_, __, stdout) => ({ exitCode: 0, stdout, executionTime: 3 }),
+  );
+  assert.deepEqual(seen, [1, 2, 3, 4, 5]);
+  assert.equal(out.passed, 2);
+  assert.equal(out.executionTime, 15);
+  assert.deepEqual(
+    out.results.map((r) => r.verdict),
+    ["Accepted", "Wrong answer", "Wrong answer", "Wrong answer", "Accepted"],
+  );
+});
+test("program errors take priority over matching stdout", async () => {
+  for (const verdict of [
+    "Runtime error",
+    "Compilation error",
+    "Time limit exceeded",
+    "Output limit exceeded",
+  ]) {
+    const out = await judge(
+      { cases: [{ stdin: "", expected: "" }] },
+      undefined,
+      async () => ({ exitCode: 1, stdout: "", verdict, executionTime: 1 }),
+    );
+    assert.equal(out.passed, 0);
+    assert.equal(out.verdict, verdict);
+  }
+});
+test("ordinary runs are not graded", async () => {
+  const result = { exitCode: 0, stdout: "ok", verdict: "Success" };
+  assert.equal(
+    await judge({ stdin: "" }, undefined, async () => result),
+    result,
+  );
+});

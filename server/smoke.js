@@ -21,11 +21,25 @@ async function check() {
     javascript: 'console.log(require("fs").readFileSync(0,"utf8").trim())',
     cpp: "#include <iostream>\nint main(){std::string s;std::cin>>s;std::cout<<s<<std::endl;}",
   };
-  for (const [language, code] of Object.entries(examples)) {
+  for (const [language, code] of [
+    ...Object.entries(examples),
+    ["suite", examples.python],
+  ]) {
+    const payload =
+      language === "suite"
+        ? {
+            language: "python",
+            code,
+            cases: [
+              { stdin: "yes", expected: "yes" },
+              { stdin: "no", expected: "yes" },
+            ],
+          }
+        : { language, code, stdin: "Execify\n" };
     const response = await get("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ language, code, stdin: "Execify\n" }),
+      body: JSON.stringify(payload),
     });
     const info = await response.json();
     assert.equal(response.status, 202, info.error);
@@ -35,6 +49,14 @@ async function check() {
       job = await (await get("/api/jobs/" + info.jobId)).json();
       if (job.error) throw Error(language + " " + job.error);
       if (job.status === "completed") break;
+    }
+    if (language === "suite") {
+      assert.deepEqual(
+        job.result.results.map((r) => r.verdict),
+        ["Accepted", "Wrong answer"],
+      );
+      console.log("Suite PASS");
+      continue;
     }
     assert.equal(job.result?.exitCode, 0, language + " " + JSON.stringify(job));
     assert.equal(job.result.stdout, "Execify\n");

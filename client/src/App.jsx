@@ -1,310 +1,542 @@
-import { useState, useRef, useEffect } from "react";
-import Editor, { loader } from "@monaco-editor/react";
-import { Play, Terminal, Sun, Moon, Copy, RotateCcw } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import {
+  Play,
+  Settings2,
+  Sun,
+  Moon,
+  Plus,
+  Trash2,
+  TerminalSquare,
+  History,
+  ListChecks,
+  TextCursorInput,
+  ChevronsRight,
+  ShieldCheck,
+  Clock3,
+  MemoryStick,
+  GripVertical,
+  Check,
+  Copy,
+} from "lucide-react";
+import { CodePane } from "./CodePane";
+import { Results, PastRuns } from "./Results";
+import { read, save, request, starter, languages } from "./workspace";
 import "./style.css";
 
-loader.config({
-  paths: {
-    vs: import.meta.env.DEV ? "/node_modules/monaco-editor/min/vs" : "/vs",
-  },
-});
-const languages = {
-  python: [
-    "Python 3.12",
-    "main.py",
-    'from sys import stdin\nname = stdin.readline().strip() or "world"\nprint(f"Hello, {name}!")\n',
-    "Execify",
-  ],
-  javascript: [
-    "Node.js 22",
-    "main.js",
-    'const name = require("fs").readFileSync(0, "utf8").trim()\nconsole.log("Hello, " + (name || "world") + "!")\n',
-    "Execify",
-  ],
-  cpp: [
-    "C++17",
-    "main.cpp",
-    '#include <iostream>\n#include <string>\nusing namespace std;\n\nint main() {\n    string name;\n    getline(cin, name);\n    cout << "Hello, " << (name.empty() ? "world" : name) << "!\\n";\n}\n',
-    "Execify",
-  ],
-};
-const starter = (id) => ({ code: languages[id][2], stdin: languages[id][3] });
-function read(key, fallback) {
-  try {
-    return JSON.parse(localStorage.getItem("execify." + key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
+function useSaved(key, initial) {
+  const [value, set] = useState(() => read(key, initial));
+  useEffect(() => save(key, value), [value]);
+  return [value, set];
 }
-function save(key, value) {
-  try {
-    localStorage.setItem("execify." + key, JSON.stringify(value));
-  } catch {}
-}
-async function request(url, signal, body) {
-  const response = await fetch("/api/jobs" + url, {
-    signal,
-    ...(body
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      : {}),
-  });
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || "Service unavailable");
-  return data;
-}
+const tabs = [
+  ["Input", TextCursorInput],
+  ["Test cases", ListChecks],
+  ["Console", TerminalSquare],
+  ["History", History],
+];
 export default function App() {
-  const [lang, select] = useState("python");
-  const [drafts, setDrafts] = useState(() => read("drafts", {}));
-  const [history, setHistory] = useState(() => read("runs", []));
-  const [dark, setDark] = useState(() => read("dark", true));
-  const [status, setStatus] = useState("");
-  const [result, setResult] = useState(null);
+  const [lang, select] = useSaved("language", "python");
+  const [drafts, setDrafts] = useSaved("drafts", {});
+  const [history, setHistory] = useSaved("runs", []);
+  const [dark, setDark] = useSaved("dark", true);
+  const [settings, configure] = useSaved("settings", { font: 15, wrap: true });
+  const palette = ["sand","clay","pearl"].includes(settings.palette) ? settings.palette : "sand";
+  const [width, setWidth] = useSaved("split", 60);
+  const [focus, setFocus] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [plain, setPlain] = useState(false);
+  const [tab, show] = useState("Test cases");
+  const [index, pick] = useState(0);
+  const [record, result] = useState(null);
   const [message, notify] = useState("");
-  const current = useRef(null);
-  const draft = drafts[lang] ?? starter(lang);
+  const [status, setStatus] = useState("");
+  const [online, connect] = useState(null);
+  const running = useRef(null);
   const busy = !!status;
+  const draft = { ...starter(lang), ...drafts[lang] };
+  const cases = draft.cases;
+  const active = cases[index] ?? cases[0];
   function edit(change) {
     setDrafts((prev) => ({
       ...prev,
-      [lang]: { ...(prev[lang] ?? starter(lang)), ...change },
+      [lang]: { ...starter(lang), ...prev[lang], ...change },
     }));
   }
-  useEffect(() => save("drafts", drafts), [drafts]);
-  useEffect(() => save("dark", dark), [dark]);
-  useEffect(() => save("runs", history), [history]);
-  useEffect(
-    () => () => {
-      current.current?.abort();
-      current.current = null;
-    },
-    [],
-  );
-  async function run() {
-    if (current.current || !draft.code.trim()) return;
-    const controller = new AbortController();
-    current.current = controller;
-    const timer = setTimeout(() => controller.abort(), 90000);
+  function updateCase(change) {
+    edit({
+      cases: cases.map((c, i) => (i === index ? { ...c, ...change } : c)),
+    });
+  }
+  function switchTo(id) {
+    select(id);
+    pick(0);
+    result(null);
+    if (tab === "Console") show("Test cases");
+  }
+  useEffect(() => {
+    if (message) {
+      const t = setTimeout(() => notify(""), 2300);
+      return () => clearTimeout(t);
+    }
+  }, [message]);
+  useEffect(() => {
+    let mounted = true;
+    async function ping() {
+      let ok = false;
+      try {
+        const response = await fetch("/health", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(4000),
+        });
+        ok = response.ok && (await response.json()).status === "ready";
+      } catch {}
+      if (mounted) connect(ok);
+    }
+    ping();
+    const timer = setInterval(ping, 15000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+      running.current?.abort();
+      running.current = null;
+    };
+  }, []);
+  async function run(suite) {
+    if (running.current || !draft.code.trim()) return;
+    const ctrl = new AbortController();
+    running.current = ctrl;
+    const timer = setTimeout(() => ctrl.abort(), suite ? 240000 : 90000);
+    setFocus(false);
+    setOpen(false);
+    show("Console");
     setStatus("Submitting");
-    setResult(null);
-    notify("");
+    result(null);
     try {
-      const { jobId } = await request("", controller.signal, {
+      const info = await request("", ctrl.signal, {
         language: lang,
-        ...draft,
+        code: draft.code,
+        ...(suite ? { cases } : { stdin: draft.stdin }),
       });
       setStatus("Queued");
-      while (current.current === controller) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        const job = await request("/" + jobId, controller.signal);
-        if (current.current !== controller) return;
+      while (running.current === ctrl) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        const job = await request("/" + info.jobId, ctrl.signal);
+        if (running.current !== ctrl) return;
         if (job.status === "failed") throw Error(job.error);
         if (job.status === "completed") {
-          setResult(job.result);
-          setHistory((old) =>
-            [
-              {
-                lang,
-                ...draft,
-                time: new Date().toLocaleString(),
-                verdict: job.result.verdict,
-              },
-              ...old,
-            ].slice(0, 10),
-          );
+          const r = job.result;
+          const item = {
+            lang,
+            ...draft,
+            suite,
+            time: new Date().toLocaleString(),
+            verdict: r.verdict,
+            executionTime: r.executionTime,
+            score: suite
+              ? " · " + r.passed + "/" + cases.length + " passed"
+              : "",
+            preview: (
+              r.results?.find((c) => c.verdict !== "Accepted")?.stdout ||
+              r.stdout ||
+              r.stderr ||
+              r.results?.[0]?.stdout ||
+              ""
+            ).slice(0, 150),
+          };
+          result({ ...item, result: r });
+          setHistory((old) => [item, ...old].slice(0, 10));
           break;
         }
-        setStatus(job.status === "active" ? "Running" : "Queued");
+        setStatus(
+          job.status === "active"
+            ? suite
+              ? "Running tests · " +
+                job.finished +
+                "/" +
+                cases.length +
+                " complete"
+              : "Running code"
+            : "Queued",
+        );
       }
-    } catch (err) {
-      if (current.current === controller)
-        setResult({
-          verdict: "Service error",
-          stderr: controller.signal.aborted
-            ? "Stopped waiting after 90 seconds. The job may still finish."
-            : err.message,
+    } catch (error) {
+      if (running.current === ctrl)
+        result({
+          lang,
+          ...draft,
+          suite,
+          result: {
+            verdict: "Service error",
+            stderr: ctrl.signal.aborted
+              ? "Stopped waiting. The job may still finish."
+              : error.message,
+          },
         });
     } finally {
       clearTimeout(timer);
-      if (current.current === controller) {
-        current.current = null;
+      if (running.current === ctrl) {
+        running.current = null;
         setStatus("");
       }
     }
   }
   useEffect(() => {
-    function shortcut(e) {
+    function key(e) {
+      if (e.key === "Escape") {
+        setFocus(false);
+        setOpen(false);
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
-        run();
+        e.stopPropagation();
+        run(e.shiftKey);
       }
     }
-    window.addEventListener("keydown", shortcut, true);
-    return () => window.removeEventListener("keydown", shortcut, true);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   });
-  function switchTo(id) {
-    select(id);
-    setResult(null);
-    notify("");
+  function restore(item) {
+    if (
+      !confirm(
+        "Restore this code and its inputs over the saved " +
+          languages[item.lang][0] +
+          " draft?",
+      )
+    )
+      return;
+    switchTo(item.lang);
+    setDrafts((old) => ({
+      ...old,
+      [item.lang]: {
+        ...starter(item.lang),
+        code: item.code,
+        stdin: item.stdin,
+        ...(item.cases ? { cases: item.cases } : {}),
+      },
+    }));
+    show(item.suite ? "Test cases" : "Input");
+    notify("Draft restored");
   }
+  function resize(n) {
+    setWidth(Math.max(35, Math.min(70, Math.round(n))));
+  }
+  const stale =
+    record &&
+    (record.code !== draft.code ||
+      (record.suite
+        ? JSON.stringify(record.cases) !== JSON.stringify(cases)
+        : record.stdin !== draft.stdin));
+  const blocked = busy || !draft.code.trim();
   return (
-    <main className={dark ? "dark" : ""}>
+    <main data-palette={palette} className={dark ? "dark" : ""}>
       <header>
-        <Terminal size={22} />
+        <div className="mark">
+          <svg viewBox="0 0 32 32">
+            <path
+              d="M4 5h23l-5 6H9zM9 13h13l-5 6H4zM4 21h23l-5 6H9z"
+              fill="currentColor"
+            />
+          </svg>
+        </div>
         <strong>Execify</strong>
-        <small>LOCAL WORKSPACE</small>
+        <span className={"engine " + (online ? "good" : "")}>
+          <i />
+          {online === null
+            ? "Checking"
+            : online
+              ? "Engine online"
+              : "Engine offline"}
+        </span>
         <button
-          className="right"
-          aria-label="Toggle theme"
+          className="push icon"
+          title="Editor settings"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Settings2 />
+        </button>
+        <button
+          className="icon"
+          title="Toggle theme"
           onClick={() => setDark(!dark)}
         >
           {dark ? <Sun /> : <Moon />}
         </button>
         <button
-          className="run"
-          disabled={busy || !draft.code.trim()}
-          onClick={run}
+          className="primary"
+          disabled={blocked}
+          title="Run with standard input"
+          onClick={() => run(false)}
         >
-          <Play /> {status || "Run code"}
+          <Play fill="currentColor" />
+          {busy ? "Running…" : "Run code"}
+          <kbd>Ctrl ↵</kbd>
         </button>
-      </header>
-      <div className="workspace">
-        <section>
-          <nav>
-            {Object.entries(languages).map(([id, [label]]) => (
-              <button
-                key={id}
-                disabled={busy}
-                aria-pressed={lang === id}
-                onClick={() => switchTo(id)}
+        {open && (
+          <div className="settings">
+            <b>Editor settings</b>
+            <label>Accent
+              <select aria-label="Accent" value={palette}
+                onChange={e => configure({...settings, palette:e.target.value})}>
+                <option value="sand">Sand</option>
+                <option value="pearl">Pearl</option>
+                <option value="clay">Clay</option>
+              </select>
+            </label>
+            <label>
+              Font size{" "}
+              <select
+                value={settings.font}
+                onChange={(e) =>
+                  configure({ ...settings, font: Number(e.target.value) })
+                }
               >
-                {label}
-              </button>
-            ))}
-          </nav>
-          <div className="bar">
-            <span>{languages[lang][1]}</span>
-            <span className="right">{message}</span>
-            <button
-              title="Copy code"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(draft.code);
-                  notify("Copied");
-                } catch {
-                  notify("Copy unavailable");
+                {[12, 14, 15, 16, 18, 20, 24].map((n) => (
+                  <option key={n} value={n}>
+                    {n} px
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Wrap lines
+              <input
+                type="checkbox"
+                checked={settings.wrap}
+                onChange={(e) =>
+                  configure({ ...settings, wrap: e.target.checked })
+                }
+              />
+            </label>
+            <label>
+              Plain text editor
+              <input
+                type="checkbox"
+                checked={plain}
+                onChange={(e) => setPlain(e.target.checked)}
+              />
+            </label>
+          </div>
+        )}
+      </header>
+      <div
+        className={"workspace " + (focus ? "focus" : "")}
+        style={{ "--split": width + "%" }}
+      >
+        <CodePane
+          {...{
+            lang,
+            draft,
+            busy,
+            edit,
+            switchTo,
+            dark,
+            settings,
+            palette,
+            focus,
+            setFocus,
+            plain,
+            setPlain,
+            notify,
+          }}
+          reset={() => {
+            if (confirm("Reset code and inputs to the example?")) {
+              edit(starter(lang));
+              pick(0);
+              result(null);
+            }
+          }}
+        />
+        {!focus && (
+          <>
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-label="Resize editor"
+              aria-orientation="vertical"
+              aria-valuemin={35}
+              aria-valuemax={70}
+              aria-valuenow={width}
+              className="divider"
+              onPointerDown={(e) =>
+                e.currentTarget.setPointerCapture(e.pointerId)
+              }
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  const box =
+                    e.currentTarget.parentElement.getBoundingClientRect();
+                  resize((100 * (e.clientX - box.left)) / box.width);
                 }
               }}
-            >
-              <Copy />
-            </button>
-            <button
-              disabled={busy}
-              title="Reset current draft"
-              onClick={() => {
-                if (confirm("Replace this draft with the example?")) {
-                  edit(starter(lang));
-                  setResult(null);
-                }
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") resize(width - 2);
+                if (e.key === "ArrowRight") resize(width + 2);
               }}
+              onDoubleClick={() => resize(60)}
             >
-              <RotateCcw />
-            </button>
-          </div>
-          <div className="editor">
-            <Editor
-              path={languages[lang][1]}
-              language={lang}
-              value={draft.code}
-              onChange={(code) => edit({ code: code ?? "" })}
-              theme={dark ? "vs-dark" : "light"}
-              options={{
-                readOnly: busy,
-                fontSize: 15,
-                minimap: { enabled: false },
-                padding: { top: 15 },
-                automaticLayout: true,
-                scrollBeyondLastLine: false,
-              }}
-            />
-          </div>
-        </section>
-        <aside>
-          <section>
-            <label htmlFor="input">Standard input</label>
-            <textarea
-              id="input"
-              disabled={busy}
-              value={draft.stdin}
-              onChange={(e) => edit({ stdin: e.target.value })}
-            />
-          </section>
-          <section className="output" aria-live="polite">
-            <div className="bar">
-              Output{" "}
-              <span className="right">
-                {result?.executionTime != null && result.executionTime + " ms"}
-              </span>
+              <GripVertical />
             </div>
-            {busy ? (
-              <p>{status}…</p>
-            ) : !result ? (
-              <p>Run your code to see the result here.</p>
-            ) : (
-              <>
-                <b className={result.exitCode === 0 ? "ok" : "bad"}>
-                  {result.verdict}
-                </b>
-                {result.exitCode != null && " · Exit " + result.exitCode}
-                {result.stdout && <pre>{result.stdout}</pre>}
-                {result.stderr && <pre className="bad">{result.stderr}</pre>}
-                {!result.stdout && !result.stderr && <p>No output.</p>}
-              </>
-            )}
-          </section>
-          <section>
-            <div className="bar">
-              Recent runs{" "}
-              <button className="right" onClick={() => setHistory([])}>
-                Clear
-              </button>
-            </div>
-            <div className="history">
-              {history.length === 0 ? (
-                <p>Last 10 runs saved in this browser.</p>
-              ) : (
-                history.map((h, i) => (
+            <section className="pane right">
+              <div className="tabs">
+                {tabs.map(([name, Icon]) => (
                   <button
-                    key={i}
-                    disabled={busy}
-                    title={h.time}
-                    onClick={() => {
-                      if (
-                        confirm("Restore this run over its language draft?")
-                      ) {
-                        switchTo(h.lang);
-                        setDrafts((prev) => ({
-                          ...prev,
-                          [h.lang]: { code: h.code, stdin: h.stdin },
-                        }));
-                      }
-                    }}
+                    key={name}
+                    aria-pressed={tab === name}
+                    onClick={() => show(name)}
                   >
-                    {languages[h.lang][0]} · {h.verdict}
+                    <Icon />
+                    {name}
                   </button>
-                ))
-              )}
-            </div>
-          </section>
-        </aside>
+                ))}
+              </div>
+              <div className="scroll" key={tab}>
+                {tab === "Input" && (
+                  <div className="content">
+                    <h3>Standard input</h3>
+                    <p>Provided to your program when you choose Run code.</p>
+                    <textarea
+                      aria-label="Standard input"
+                      className="field large"
+                      spellCheck={false}
+                      disabled={busy}
+                      value={draft.stdin}
+                      onChange={(e) => edit({ stdin: e.target.value })}
+                    />
+                  </div>
+                )}
+                {tab === "Test cases" && (
+                  <div className="content">
+                    <div className="row">
+                      <h3>Test cases</h3>
+                      <span className="count">{cases.length} / 5</span>
+                      <button
+                        className="push add"
+                        disabled={busy || cases.length >= 5}
+                        onClick={() => {
+                          edit({
+                            cases: [...cases, { stdin: "", expected: "" }],
+                          });
+                          pick(cases.length);
+                        }}
+                      >
+                        <Plus />
+                        Add case
+                      </button>
+                    </div>
+                    <div className="cases">
+                      {cases.map((c, i) => (
+                        <button
+                          key={i}
+                          aria-pressed={index === i}
+                          onClick={() => pick(i)}
+                        >
+                          Case {i + 1}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="row">
+                      <label htmlFor="case-in">Input</label>
+                      <button
+                        className="push"
+                        title="Duplicate case"
+                        disabled={busy || cases.length === 5}
+                        onClick={() => {
+                          edit({ cases: [...cases, { ...active }] });
+                          pick(cases.length);
+                        }}
+                      >
+                        <Copy />
+                      </button>
+                      <button
+                        title="Delete case"
+                        disabled={busy || cases.length === 1}
+                        onClick={() => {
+                          edit({ cases: cases.filter((_, i) => i !== index) });
+                          pick(Math.max(0, index - 1));
+                        }}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                    <textarea
+                      className="field"
+                      id="case-in"
+                      spellCheck={false}
+                      disabled={busy}
+                      placeholder="No input"
+                      value={active.stdin}
+                      onChange={(e) => updateCase({ stdin: e.target.value })}
+                    />
+                    <label htmlFor="case-out">Expected output</label>
+                    <textarea
+                      className="field"
+                      id="case-out"
+                      spellCheck={false}
+                      disabled={busy}
+                      placeholder="Expect no output"
+                      value={active.expected}
+                      onChange={(e) => updateCase({ expected: e.target.value })}
+                    />
+                    <p className="hint">
+                      Spaces count. One final newline is ignored.
+                    </p>
+                  </div>
+                )}
+                {tab === "Console" && (
+                  <Results key={busy?"busy":"complete"} {...{ record, busy, status, old: stale }} />
+                )}
+                {tab === "History" && (
+                  <PastRuns
+                    {...{ history, busy, restore }}
+                    clear={() => {
+                      if (confirm("Clear local run history?")) setHistory([]);
+                    }}
+                  />
+                )}
+              </div>
+              <div className="bottom">
+                <button
+                  className="test"
+                  disabled={blocked}
+                  title="Ctrl + Shift + Enter"
+                  onClick={() => run(true)}
+                >
+                  <ChevronsRight />
+                  Run tests <span>{cases.length}</span>
+                </button>
+                {busy ? (
+                  <small role="status">{status}</small>
+                ) : (
+                  <kbd>Ctrl Shift ↵</kbd>
+                )}
+              </div>
+            </section>
+          </>
+        )}
       </div>
       <footer>
-        Ctrl + Enter to run · 256 MB · 10 s runtime · Drafts and recent runs
-        stored locally
+        <span>
+          <ShieldCheck />
+          Local workspace
+        </span>
+        <span>
+          <MemoryStick />
+          256 MB
+        </span>
+        <span>
+          <Clock3 />
+          10 s runtime
+        </span>
+        <span className="push">
+          <Check />
+          Local drafts
+        </span>
       </footer>
+      {message && (
+        <div className="toast" role="status">
+          {message}
+        </div>
+      )}
     </main>
   );
 }

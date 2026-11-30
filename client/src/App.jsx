@@ -40,7 +40,7 @@ export default function App() {
   const [history, setHistory] = useSaved("runs", []);
   const [dark, setDark] = useSaved("dark", true);
   const [settings, configure] = useSaved("settings", { font: 15, wrap: true });
-  const palette = ["sand","clay","pearl"].includes(settings.palette) ? settings.palette : "sand";
+  const palette = ["graphite","sand","clay","pearl"].includes(settings.palette) ? settings.palette : "graphite";
   const [width, setWidth] = useSaved("split", 60);
   const [focus, setFocus] = useState(false);
   const [open, setOpen] = useState(false);
@@ -278,6 +278,7 @@ export default function App() {
             <label>Accent
               <select aria-label="Accent" value={palette}
                 onChange={e => configure({...settings, palette:e.target.value})}>
+                <option value="graphite">Graphite</option>
                 <option value="sand">Sand</option>
                 <option value="pearl">Pearl</option>
                 <option value="clay">Clay</option>

@@ -14,7 +14,7 @@ loader.config({
   },
 });
 function theme(monaco) {
-  const accents = {sand: "#D4C3A7", pearl: "#E1E0DD", clay: "#DCB6A8"};
+  const accents = {graphite: "#EBEBEE", sand: "#D4C3A7", pearl: "#E1E0DD", clay: "#DCB6A8"};
   for(const [name, accent] of Object.entries(accents)) {
   monaco.editor.defineTheme("execify-"+name, {
     base: "vs-dark",
@@ -22,15 +22,15 @@ function theme(monaco) {
     rules: [
       { token:"type",foreground:"B3C6C7" },
       { token: "keyword", foreground: "CDBDCD" },
-      { token: "string", foreground: "D6C39F" },
+      { token: "string", foreground: name==="graphite"?"C3CCD4":"D6C39F" },
       { token: "number", foreground: "DCB3A1" },
       { token: "comment", foreground: "98988F", fontStyle: "italic" },
     ],
     colors: {
-      "editor.background": "#191918",
-      "editor.foreground": "#E6E3DC",
-      "editor.lineHighlightBackground": "#242422",
-      "editor.lineHighlightBorder": "#242422",
+      "editor.background": name==="graphite"?"#161618":"#191918",
+      "editor.foreground": name==="graphite"?"#E3E3E6":"#E6E3DC",
+      "editor.lineHighlightBackground": name==="graphite"?"#212124":"#242422",
+      "editor.lineHighlightBorder": name==="graphite"?"#212124":"#242422",
       "editorLineNumber.foreground": "#84847D",
       "editorLineNumber.activeForeground": accent,
       "editorCursor.foreground": accent,
@@ -39,7 +39,7 @@ function theme(monaco) {
   monaco.editor.defineTheme("paper-"+name, {
     base:"vs", inherit:true,
     rules:[{token:"comment",foreground:"687282"},{token:"string",foreground:"A34822"}],
-    colors:{"editor.background":"#faf9f6","editorCursor.foreground":{sand:"#715C42",pearl:"#525253",clay:"#875748"}[name]}
+    colors:{"editor.background":"#faf9f6","editorCursor.foreground":{graphite:"#45454C",sand:"#715C42",pearl:"#525253",clay:"#875748"}[name]}
   });
   }
 }

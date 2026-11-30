@@ -595,3 +595,15 @@ main:not(.dark) .primary kbd {color:#dedbd2}
 .engine i {box-shadow:none}
 .langs button[aria-pressed=true],.tabs button[aria-pressed=true]{background:transparent}
 .langs button[aria-pressed=true]:after,.tabs button[aria-pressed=true]:after{height:2px;inset:auto 12px 0}
+main[data-palette=graphite] {
+  --bg:#ececef; --panel:#fff; --field:#f6f6f8; --edge:#dddde2;
+  --ink:#222226; --muted:#63636b; --tint:#ebebef; --accent:#404047;
+  --hover:#eeeef0; --button:#efeff1;
+}
+main.dark[data-palette=graphite] {
+  --bg:#101012; --panel:#1a1a1d; --field:#141416; --edge:#303035;
+  --ink:#f0f0f2; --muted:#a5a5ad; --tint:#2b2b30; --accent:#e9e9ed;
+  --hover:#262629;
+}
+main[data-palette=graphite] .langs svg,
+main[data-palette=graphite] .badge {filter:grayscale(1)}
